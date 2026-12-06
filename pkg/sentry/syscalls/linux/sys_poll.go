@@ -176,11 +176,20 @@ func pollBlock(t *kernel.Task, pfd []linux.PollFD, timeout time.Duration) (time.
 
 // CopyInPollFDs copies an array of struct pollfd unless nfds exceeds the max.
 func CopyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint) ([]linux.PollFD, error) {
+	return copyInPollFDs(t, addr, nfds, nil)
+}
+
+func copyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint, buf []linux.PollFD) ([]linux.PollFD, error) {
 	if uint64(nfds) > t.ThreadGroup().Limits().GetCapped(limits.NumberOfFiles, fileCap) {
 		return nil, linuxerr.EINVAL
 	}
 
-	pfd := make([]linux.PollFD, nfds)
+	var pfd []linux.PollFD
+	if buf != nil && nfds <= uint(len(buf)) {
+		pfd = buf[:nfds]
+	} else {
+		pfd = make([]linux.PollFD, nfds)
+	}
 	if nfds > 0 {
 		if _, err := linux.CopyPollFDSliceIn(t, addr, pfd); err != nil {
 			return nil, err
@@ -191,7 +200,8 @@ func CopyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint) ([]linux.PollF
 }
 
 func doPoll(t *kernel.Task, addr hostarch.Addr, nfds uint, timeout time.Duration) (time.Duration, uintptr, error) {
-	pfd, err := CopyInPollFDs(t, addr, nfds)
+	var small [8]linux.PollFD
+	pfd, err := copyInPollFDs(t, addr, nfds, small[:])
 	if err != nil {
 		return timeout, 0, err
 	}
