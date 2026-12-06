@@ -1019,6 +1019,10 @@ type WaitOptions struct {
 	// constraints as SpecificTID apply.)
 	SpecificPGID ProcessGroupID
 
+	// If SpecificProcessGroup is non-nil, only events from members of that
+	// process group are eligible to be waited for.
+	SpecificProcessGroup *ProcessGroup
+
 	// Terminology note: Per waitpid(2), "a clone child is one which delivers
 	// no signal, or a signal other than SIGCHLD to its parent upon
 	// termination." In Linux, termination signal is technically a per-task
@@ -1066,17 +1070,17 @@ func (o *WaitOptions) matchesTask(t *Task, pidns *PIDNamespace, tracee bool) boo
 	if o.SpecificTID != 0 && o.SpecificTID != pidns.tids[t] {
 		return false
 	}
-	if o.SpecificPGID != 0 && o.SpecificPGID != pidns.pgids[t.tg.processGroup] {
-		return false
-	}
-	if o.SpecificThreadGroup != nil && o.SpecificThreadGroup != t.tg {
+	tg := t.tg
+	if o.SpecificPGID != 0 && o.SpecificPGID != pidns.pgids[tg.processGroup] ||
+		o.SpecificProcessGroup != nil && o.SpecificProcessGroup != tg.processGroup ||
+		o.SpecificThreadGroup != nil && o.SpecificThreadGroup != tg {
 		return false
 	}
 	// Tracees are always eligible.
 	if tracee {
 		return true
 	}
-	if t == t.tg.leader && t.tg.terminationSignal == linux.SIGCHLD {
+	if t == tg.leader && tg.terminationSignal == linux.SIGCHLD {
 		return o.NonCloneTasks
 	}
 	return o.CloneTasks
