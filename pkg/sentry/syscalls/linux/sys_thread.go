@@ -375,9 +375,9 @@ func Waitid(t *kernel.Task, sysno uintptr, args arch.SyscallArguments) (uintptr,
 		wopts.SpecificTID = kernel.ThreadID(id)
 	case linux.P_PGID:
 		if id == 0 {
-			// Capture the current group before waiting. Its ID may
-			// not be visible in the caller's PID namespace.
-			wopts.SpecificProcessGroup = t.ThreadGroup().ProcessGroup()
+			// Capture the group's originator before waiting. The group ID
+			// may not be visible in the caller's PID namespace.
+			wopts.SpecificProcessGroupOriginator = t.ThreadGroup().ProcessGroup().Originator()
 		} else {
 			wopts.SpecificPGID = kernel.ProcessGroupID(id)
 		}

@@ -1019,9 +1019,10 @@ type WaitOptions struct {
 	// constraints as SpecificTID apply.)
 	SpecificPGID ProcessGroupID
 
-	// If SpecificProcessGroup is non-nil, only events from members of that
-	// process group are eligible to be waited for.
-	SpecificProcessGroup *ProcessGroup
+	// If SpecificProcessGroupOriginator is non-nil, only members of a process
+	// group created by that thread group are eligible. This identity survives
+	// an empty process group being recreated by the same thread group.
+	SpecificProcessGroupOriginator *ThreadGroup
 
 	// Terminology note: Per waitpid(2), "a clone child is one which delivers
 	// no signal, or a signal other than SIGCHLD to its parent upon
@@ -1067,12 +1068,10 @@ type WaitOptions struct {
 //
 // +checklocksread:t.tg.pidns.owner.mu
 func (o *WaitOptions) matchesTask(t *Task, pidns *PIDNamespace, tracee bool) bool {
-	if o.SpecificTID != 0 && o.SpecificTID != pidns.tids[t] {
-		return false
-	}
 	tg := t.tg
-	if o.SpecificPGID != 0 && o.SpecificPGID != pidns.pgids[tg.processGroup] ||
-		o.SpecificProcessGroup != nil && o.SpecificProcessGroup != tg.processGroup ||
+	if o.SpecificTID != 0 && o.SpecificTID != pidns.tids[t] ||
+		o.SpecificPGID != 0 && o.SpecificPGID != pidns.pgids[tg.processGroup] ||
+		o.SpecificProcessGroupOriginator != nil && o.SpecificProcessGroupOriginator != tg.processGroup.originator ||
 		o.SpecificThreadGroup != nil && o.SpecificThreadGroup != tg {
 		return false
 	}

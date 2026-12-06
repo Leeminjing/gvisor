@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -40,6 +41,7 @@
 #include "absl/time/time.h"
 #include "test/util/cleanup.h"
 #include "test/util/file_descriptor.h"
+#include "test/util/fs_util.h"
 #include "test/util/logging.h"
 #include "test/util/multiprocess_util.h"
 #include "test/util/posix_error.h"
@@ -821,11 +823,22 @@ TEST(WaitTest, WaitidZeroPgidWithoutSameGroupChild) {
               SyscallSucceeds());
   ASSERT_EQ(42, info.si_status);
   EXPECT_THAT(Waitid(P_PGID, 0, &info, WEXITED), SyscallFailsWithErrno(ECHILD));
+  EXPECT_THAT(Waitid(P_PGID, getpgrp(), &info, WEXITED | WNOHANG),
+              SyscallFailsWithErrno(ECHILD));
+  EXPECT_THAT(Wait4(0, nullptr, WNOHANG, nullptr),
+              SyscallFailsWithErrno(ECHILD));
 
-  ASSERT_THAT(Waitid(P_PID, child, &info, WEXITED), SyscallSucceeds());
+  ASSERT_THAT(Waitid(P_PGID, child, &info, WEXITED | WNOWAIT),
+              SyscallSucceeds());
   EXPECT_EQ(child, info.si_pid);
   EXPECT_EQ(CLD_EXITED, info.si_code);
   EXPECT_EQ(42, info.si_status);
+
+  int status;
+  ASSERT_THAT(Wait4(-child, &status, 0, nullptr),
+              SyscallSucceedsWithValue(child));
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(42, WEXITSTATUS(status));
 }
 
 TEST(WaitTest, WaitidZeroPgidWithRunningSameGroupChild) {
@@ -871,6 +884,73 @@ TEST(WaitTest, WaitidZeroPgidWithRunningSameGroupChild) {
   EXPECT_EQ(other, info.si_pid);
   EXPECT_EQ(CLD_EXITED, info.si_code);
   EXPECT_EQ(43, info.si_status);
+}
+
+TEST(WaitTest, WaitidZeroPgidWithRecreatedGroup) {
+  const DisableSave ds;  // Keep the wait blocked while changing process groups.
+
+  int pipe_fds[2];
+  ASSERT_THAT(pipe(pipe_fds), SyscallSucceeds());
+  FileDescriptor reader(pipe_fds[0]);
+  FileDescriptor writer(pipe_fds[1]);
+
+  const pid_t original_group = getpgrp();
+  const pid_t waiter = fork();
+  if (waiter == 0) {
+    TEST_PCHECK(close(writer.get()) == 0);
+    const pid_t child = fork();
+    TEST_PCHECK(child >= 0);
+    if (child == 0) {
+      char byte;
+      TEST_PCHECK(RetryEINTR(read)(reader.get(), &byte, 1) == 1);
+      // The waiter has already left. Leaving now empties the group.
+      TEST_PCHECK(setpgid(0, original_group) == 0);
+      TEST_PCHECK(setpgid(0, 0) == 0);
+      _exit(42);
+    }
+
+    TEST_PCHECK(setpgid(child, child) == 0);
+    TEST_PCHECK(setpgid(0, child) == 0);
+    siginfo_t info = {};
+    TEST_PCHECK(Waitid(P_PGID, 0, &info, WEXITED) == 0);
+    TEST_CHECK(info.si_pid == child);
+    TEST_CHECK(info.si_code == CLD_EXITED);
+    TEST_CHECK(info.si_status == 42);
+    _exit(0);
+  }
+  ASSERT_THAT(waiter, SyscallSucceeds());
+  const auto reap_waiter = ReapChildOnFailure(waiter);
+  reader.reset();
+
+  // After joining its child's group, the waiter can only sleep in waitid.
+  // The child stays alive and in the group until it reads from the pipe.
+  const std::string stat_path = absl::StrCat("/proc/", waiter, "/stat");
+  const absl::Time deadline = absl::Now() + absl::Seconds(5);
+  bool sleeping = false;
+  while (!sleeping && absl::Now() < deadline) {
+    const pid_t group = getpgid(waiter);
+    ASSERT_THAT(group, SyscallSucceeds());
+    if (group != original_group) {
+      auto contents = GetContents(stat_path);
+      ASSERT_NO_ERRNO(contents);
+      const std::string& stat = contents.ValueOrDie();
+      const size_t end = stat.rfind(')');
+      sleeping = end != std::string::npos && end + 2 < stat.size() &&
+                 stat[end + 2] == 'S';
+    }
+    if (!sleeping) {
+      absl::SleepFor(absl::Milliseconds(1));
+    }
+  }
+  ASSERT_TRUE(sleeping);
+  ASSERT_THAT(setpgid(waiter, original_group), SyscallSucceeds());
+  ASSERT_THAT(RetryEINTR(write)(writer.get(), "x", 1),
+              SyscallSucceedsWithValue(1));
+
+  int status;
+  ASSERT_THAT(Wait4(waiter, &status, 0, nullptr),
+              SyscallSucceedsWithValue(waiter));
+  EXPECT_EQ(0, status);
 }
 
 TEST(WaitTest, WaitidZeroPgidInNestedPidNamespace) {
