@@ -176,7 +176,9 @@ func pollBlock(t *kernel.Task, pfd []linux.PollFD, timeout time.Duration) (time.
 
 // CopyInPollFDs copies an array of struct pollfd unless nfds exceeds the max.
 func CopyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint) ([]linux.PollFD, error) {
-	return copyInPollFDs(t, addr, nfds, nil)
+	// Keep this function small enough to inline so small can stay on the stack.
+	var small [8]linux.PollFD
+	return copyInPollFDs(t, addr, nfds, small[:])
 }
 
 func copyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint, buf []linux.PollFD) ([]linux.PollFD, error) {
@@ -185,8 +187,8 @@ func copyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint, buf []linux.Po
 	}
 
 	var pfd []linux.PollFD
-	if buf != nil && nfds <= uint(len(buf)) {
-		pfd = buf[:nfds]
+	if nfds <= uint(len(buf)) {
+		pfd = buf[:nfds:nfds]
 	} else {
 		pfd = make([]linux.PollFD, nfds)
 	}
@@ -200,8 +202,7 @@ func copyInPollFDs(t *kernel.Task, addr hostarch.Addr, nfds uint, buf []linux.Po
 }
 
 func doPoll(t *kernel.Task, addr hostarch.Addr, nfds uint, timeout time.Duration) (time.Duration, uintptr, error) {
-	var small [8]linux.PollFD
-	pfd, err := copyInPollFDs(t, addr, nfds, small[:])
+	pfd, err := CopyInPollFDs(t, addr, nfds)
 	if err != nil {
 		return timeout, 0, err
 	}
