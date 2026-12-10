@@ -289,7 +289,7 @@ func wait4(t *kernel.Task, pid int, statusAddr hostarch.Addr, options int, rusag
 	//
 	// pid < -1    any child process whose process group ID is equal to the absolute value of pid
 	// pid == -1   any child process
-	// pid == 0    any child process whose process group ID is equal to that of the calling process
+	// pid == 0    any child process in the process group the caller belonged to at the time of the call
 	// pid > 0     the child whose process ID is equal to the value of pid
 	switch {
 	case pid < -1:
@@ -297,7 +297,7 @@ func wait4(t *kernel.Task, pid int, statusAddr hostarch.Addr, options int, rusag
 	case pid == -1:
 		// Any process is the default.
 	case pid == 0:
-		wopts.SpecificPGID = t.PIDNamespace().IDOfProcessGroup(t.ThreadGroup().ProcessGroup())
+		wopts.SpecificProcessGroupOriginator = t.ThreadGroup().ProcessGroup().Originator()
 	default:
 		wopts.SpecificTID = kernel.ThreadID(pid)
 	}

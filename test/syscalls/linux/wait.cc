@@ -886,7 +886,7 @@ TEST(WaitTest, WaitidZeroPgidWithRunningSameGroupChild) {
   EXPECT_EQ(43, info.si_status);
 }
 
-TEST(WaitTest, WaitidZeroPgidWithRecreatedGroup) {
+void CheckZeroPgidWaitWithRecreatedGroup(bool use_wait4) {
   const DisableSave ds;  // Keep the wait blocked while changing process groups.
 
   int pipe_fds[2];
@@ -911,18 +911,25 @@ TEST(WaitTest, WaitidZeroPgidWithRecreatedGroup) {
 
     TEST_PCHECK(setpgid(child, child) == 0);
     TEST_PCHECK(setpgid(0, child) == 0);
-    siginfo_t info = {};
-    TEST_PCHECK(Waitid(P_PGID, 0, &info, WEXITED) == 0);
-    TEST_CHECK(info.si_pid == child);
-    TEST_CHECK(info.si_code == CLD_EXITED);
-    TEST_CHECK(info.si_status == 42);
+    if (use_wait4) {
+      int status;
+      TEST_PCHECK(Wait4(0, &status, 0, nullptr) == child);
+      TEST_CHECK(WIFEXITED(status));
+      TEST_CHECK(WEXITSTATUS(status) == 42);
+    } else {
+      siginfo_t info = {};
+      TEST_PCHECK(Waitid(P_PGID, 0, &info, WEXITED) == 0);
+      TEST_CHECK(info.si_pid == child);
+      TEST_CHECK(info.si_code == CLD_EXITED);
+      TEST_CHECK(info.si_status == 42);
+    }
     _exit(0);
   }
   ASSERT_THAT(waiter, SyscallSucceeds());
   const auto reap_waiter = ReapChildOnFailure(waiter);
   reader.reset();
 
-  // After joining its child's group, the waiter can only sleep in waitid.
+  // After joining its child's group, the waiter can only block in the syscall.
   // The child stays alive and in the group until it reads from the pipe.
   const std::string stat_path = absl::StrCat("/proc/", waiter, "/stat");
   const absl::Time deadline = absl::Now() + absl::Seconds(5);
@@ -953,10 +960,18 @@ TEST(WaitTest, WaitidZeroPgidWithRecreatedGroup) {
   EXPECT_EQ(0, status);
 }
 
-TEST(WaitTest, WaitidZeroPgidInNestedPidNamespace) {
+TEST(WaitTest, WaitidZeroPgidWithRecreatedGroup) {
+  CheckZeroPgidWaitWithRecreatedGroup(/*use_wait4=*/false);
+}
+
+TEST(WaitTest, Wait4ZeroPgidWithRecreatedGroup) {
+  CheckZeroPgidWaitWithRecreatedGroup(/*use_wait4=*/true);
+}
+
+void CheckZeroPgidWaitInNestedPidNamespace(bool use_wait4) {
   alignas(16) char stack[64 * 1024];
   const pid_t init = clone(
-      +[](void*) -> int {
+      +[](void* arg) -> int {
         TEST_PCHECK(getpgid(0) == 0);
 
         const pid_t other = ForkAndExitInNewProcessGroup(43);
@@ -970,16 +985,24 @@ TEST(WaitTest, WaitidZeroPgidInNestedPidNamespace) {
         TEST_PCHECK(Waitid(P_PID, child, &info, WEXITED | WNOWAIT) == 0);
         TEST_CHECK(info.si_status == 42);
 
-        TEST_PCHECK(Waitid(P_PGID, 0, &info, WEXITED) == 0);
-        TEST_CHECK(info.si_pid == child);
-        TEST_CHECK(info.si_status == 42);
-        TEST_CHECK_ERRNO(Waitid(P_PGID, 0, &info, WEXITED), ECHILD);
+        if (*static_cast<const bool*>(arg)) {
+          int status;
+          TEST_PCHECK(Wait4(0, &status, 0, nullptr) == child);
+          TEST_CHECK(WIFEXITED(status));
+          TEST_CHECK(WEXITSTATUS(status) == 42);
+          TEST_CHECK_ERRNO(Wait4(0, nullptr, WNOHANG, nullptr), ECHILD);
+        } else {
+          TEST_PCHECK(Waitid(P_PGID, 0, &info, WEXITED) == 0);
+          TEST_CHECK(info.si_pid == child);
+          TEST_CHECK(info.si_status == 42);
+          TEST_CHECK_ERRNO(Waitid(P_PGID, 0, &info, WEXITED), ECHILD);
+        }
 
         TEST_PCHECK(Waitid(P_PID, other, &info, WEXITED) == 0);
         TEST_CHECK(info.si_status == 43);
         return 0;
       },
-      stack + sizeof(stack), CLONE_NEWPID | SIGCHLD, nullptr);
+      stack + sizeof(stack), CLONE_NEWPID | SIGCHLD, &use_wait4);
   if (init == -1 && errno == EPERM) {
     GTEST_SKIP() << "Cannot create a PID namespace";
   }
@@ -988,6 +1011,14 @@ TEST(WaitTest, WaitidZeroPgidInNestedPidNamespace) {
   int status;
   ASSERT_THAT(Wait4(init, &status, 0, nullptr), SyscallSucceedsWithValue(init));
   EXPECT_EQ(0, status);
+}
+
+TEST(WaitTest, WaitidZeroPgidInNestedPidNamespace) {
+  CheckZeroPgidWaitInNestedPidNamespace(/*use_wait4=*/false);
+}
+
+TEST(WaitTest, Wait4ZeroPgidInNestedPidNamespace) {
+  CheckZeroPgidWaitInNestedPidNamespace(/*use_wait4=*/true);
 }
 
 // waitpid(pid, status, options) is equivalent to
